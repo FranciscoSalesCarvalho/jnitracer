@@ -1,123 +1,124 @@
 # jnitracer
 
-Tracer **nativo + JNI** para Android, **dirigido por objetivo** e **targeted**:
-hooka só as funções que você pede (nunca a tabela JNI inteira), transmite os
-hits **ao vivo** (estilo jnitrace) e tem saída **JSON-first** para pipelines/IA.
+A **native + JNI** tracer for Android, **objective-driven** and **targeted**:
+it hooks only the functions you ask for (never the whole JNI table), streams
+hits **live** (jnitrace-style), and emits **JSON-first** output for pipelines/AI.
 
-**Dois toolchains, por um bom motivo.** O *driver* é Python; o *agente* é
-JavaScript compilado com `frida-compile` (Node) para empacotar o
-`frida-java-bridge`. O bridge é quem obtém o `JNIEnv` com segurança
-(`Java.vm.getEnv()`) e anexa a thread do Frida à VM sem derrubar o processo —
-coisa que a aquisição puro-nativa (`JNI_GetCreatedJavaVMs` + `GetEnv`/`Attach`)
-**não** faz sem crashar o app.
+**Two toolchains, for a good reason.** The *driver* is Python; the *agent* is
+JavaScript compiled with `frida-compile` (Node) to bundle `frida-java-bridge`.
+The bridge is what acquires the `JNIEnv` safely (`Java.vm.getEnv()`) and attaches
+Frida's thread to the VM without tearing down the process — something the
+pure-native path (`JNI_GetCreatedJavaVMs` + `GetEnv`/`Attach`) **cannot** do
+without crashing the app.
 
-> Tese: tracing JNI global é ruído — o valor está em mirar o alvo certo. No
-> Call Me (Android 14), o modo full-table do jnitrace **crasha** o app; hookando
-> uma função por slot, o mesmo segredo sai limpo. E escopar `NewStringUTF` na
-> lib do app levou de **327 hits de framework para 4** (só o que o app fez).
+> Thesis: global JNI tracing is noise — the value is in aiming at the right
+> target. On Call Me (Android 14), jnitrace's full-table mode **crashes** the
+> app; hooking one function per slot, the same secret comes out clean. And
+> scoping `NewStringUTF` to the app's lib went from **327 framework hits to 4**
+> (only what the app itself did).
 
-Descobrir um segredo é *um* objetivo (um trace + um predicado de destaque), não
-o escopo. O app **Call Me** (`com.eightksec.callme`) é só o alvo de exemplo.
+Recovering a secret is *one* objective (a trace + a highlight predicate), not
+the scope. The **Call Me** app (`com.eightksec.callme`) is just the example target.
 
 ---
 
-## Instalação
+## Installation
 
 ```bash
-pip install -e .            # instala o comando `jnitracer` (+ frida)
-npm install && npm run build  # compila agent/index.js -> jnitracer/agent.js
+pip install -e .              # installs the `jnitracer` command (+ frida)
+npm install && npm run build  # compiles agent/index.js -> jnitracer/agent.js
 ```
 
-Pré-requisitos:
-- **frida** no host (vem do `pip install`) e **frida-server** no device, **mesma versão**, arm64.
-- **Node** no host (para o `frida-compile`; só no build, não em runtime).
-- App **debuggable**.
+Prerequisites:
+- **frida** on the host (comes with `pip install`) and **frida-server** on the device, **same version**, arm64.
+- **Node** on the host (for `frida-compile`; build-time only, not runtime).
+- A **debuggable** app.
 
-O build gera `jnitracer/agent.js` (ignorado pelo git) a partir de `agent/index.js`.
-**Sempre que mudar `agent/index.js`, rode `npm run build` de novo** — o Runner
-avisa (`[aviso] agent/index.js mudou...`) se detectar o compilado desatualizado.
-Durante o desenvolvimento, `npm run watch` recompila sozinho.
+The build generates `jnitracer/agent.js` (git-ignored) from `agent/index.js`.
+**Whenever you change `agent/index.js`, run `npm run build` again** — the Runner
+warns (`[aviso] agent/index.js mudou...`) if it detects the compiled agent is
+stale. During development, `npm run watch` recompiles automatically.
 
 ---
 
-## Começo rápido
+## Quick start
 
 ```bash
-# AO VIVO, estilo jnitrace: traça a API JNI do app escopada na lib, Ctrl-C para sair.
+# LIVE, jnitrace-style: trace the app's JNI API scoped to a lib, Ctrl-C to exit.
 jnitracer com.eightksec.callme -l libcallme.so
 ```
-Sobe o app, imprime os hits em tempo real conforme você interage, e `Ctrl-C`
-encerra com resumo. Sem alvo explícito + `-l`, o default é a API JNI curada
-(`NewStringUTF`, `FindClass`, `GetMethodID`, `GetStaticMethodID`, `GetStringUTFChars`)
-escopada nessa lib.
+Spawns the app, prints hits in real time as you interact, and `Ctrl-C` ends with
+a summary. With no explicit target + `-l`, the default is the curated JNI API
+(`NewStringUTF`, `FindClass`, `GetMethodID`, `GetStaticMethodID`,
+`GetStringUTFChars`) scoped to that lib.
 
 ```bash
-# vazar o segredo do getPin por vários níveis:
-jnitracer --demo                                              # getPin via Java (reflexão)
+# leak getPin's secret at several levels:
+jnitracer --demo                                              # getPin via Java (reflection)
 jnitracer com.eightksec.callme \
   --native libcallme.so Java_com_eightksec_callme_MainActivity_getPin \
-  --sig "()Ljava/lang/String;" --decode-ret jstring --secret  # export nativo decodificado
+  --sig "()Ljava/lang/String;" --decode-ret jstring --secret  # native export, decoded
 jnitracer com.eightksec.callme --rn getPin                   # via RegisterNatives
 jnitracer com.eightksec.callme --jni NewStringUTF -l libcallme.so --secret
 ```
 
 ---
 
-## Modos de execução
+## Execution modes
 
-| Modo | Quando | Como |
+| Mode | When | How |
 |---|---|---|
-| **streaming** (default) | explorar ao vivo | spawn → hits em tempo real → `Ctrl-C`. Sem gatilho/Enter. |
-| **objetivo** (`--loop`) | resolver um objetivo em K iterações | `generate → run → repair`, buffered, imprime no fim. |
+| **streaming** (default) | live exploration | spawn → real-time hits → `Ctrl-C`. No trigger/Enter. |
+| **objective** (`--loop`) | solve an objective in K iterations | `generate → run → repair`, buffered, prints at the end. |
 
-O modo objetivo hospeda o loop auto-reparável (base para o `LocalLLMGenerator`
-futuro); o streaming é o uso interativo do dia a dia.
+Objective mode hosts the self-repairing loop (the basis for the future
+`LocalLLMGenerator`); streaming is the day-to-day interactive use.
 
 ---
 
-## Kinds de alvo
+## Target kinds
 
-| Kind | Flag | O que captura |
+| Kind | Flag | What it captures |
 |---|---|---|
-| `java_method` | `--java CLASSE MÉTODO` | método Java via `Java.use` (inclui native-declared); args e retorno Java decodificados por reflexão |
-| `native_export` | `--native LIB SÍMBOLO` | export nativo por nome; args (ptrs/tipados) + **backtrace** |
-| `register_natives` | `--rn MÉTODO` | hooka `RegisterNatives`, mapeia `{nome, assinatura, fnPtr}` e **auto-hooka** o método — para apps de **registro dinâmico** |
-| `jni_fn` | `--jni FUNÇÃO` | uma função da API JNI por **slot** da tabela do JNIEnv (não a tabela toda); vê o `char*` de entrada |
+| `java_method` | `--java CLASS METHOD` | Java method via `Java.use` (including native-declared); args and Java return value decoded by reflection |
+| `native_export` | `--native LIB SYMBOL` | native export by name; args (ptrs/typed) + **backtrace** |
+| `register_natives` | `--rn METHOD` | hooks `RegisterNatives`, maps `{name, signature, fnPtr}` and **auto-hooks** the method — for **dynamic-registration** apps |
+| `jni_fn` | `--jni FUNCTION` | one JNI API function by **slot** in the JNIEnv table (not the whole table); sees the incoming `char*` |
 
-`jni_fn` conhecidas: `NewStringUTF`, `GetStringUTFChars`, `FindClass`,
-`GetMethodID`, `GetStaticMethodID` (tabela `JNI_FUNCS` no agente, extensível).
+Known `jni_fn`: `NewStringUTF`, `GetStringUTFChars`, `FindClass`, `GetMethodID`,
+`GetStaticMethodID` (the `JNI_FUNCS` table in the agent, extensible).
 
-> `java_method` é o nível mais alto (retorno Java já decodificado, sem lidar com
-> `jstring`); `native_export`/`register_natives`/`jni_fn` descem a camada nativa.
-> `java_method`, `register_natives` e `jni_fn` usam o bridge (`Java.vm.getEnv()`),
-> por isso o passo de build.
+> `java_method` is the highest level (Java return already decoded, no dealing
+> with `jstring`); `native_export`/`register_natives`/`jni_fn` go down to the
+> native layer. `java_method`, `register_natives` and `jni_fn` use the bridge
+> (`Java.vm.getEnv()`), which is why the build step exists.
 
 ---
 
-## Referência de flags
+## Flag reference
 
-| Flag | Efeito |
+| Flag | Effect |
 |---|---|
-| `package` (posicional) | pacote do app alvo |
-| `--demo` | atalho Call Me: `MainActivity.getPin` via Java + `--secret` |
-| `--java C M` / `--native L S` / `--jni F` / `--rn M` | alvos (repetíveis) |
-| `-l, --from-lib LIB` | `jni_fn`: só emite se a **pilha passar por LIB** (corta ruído de framework) |
-| `--sig "(...)..."` | assinatura JNI → `argc` e tipos por parâmetro (native_export) |
-| `--decode-ret jstring` | decodifica o retorno nativo como texto |
-| `--secret` | destaca strings (retorno **ou** arg `char*`/`jstring`); no stream marca com `>>>` |
-| `--depth N` | frames de backtrace por hit (default **2**; `0` = nenhum; grande = completo) |
-| `-o, --output` | `concise` (default) · `json` · `trace` (modo `--loop`) |
-| `--loop` | usa o loop generate→run→repair em vez de streaming |
-| `--manual` / `--tap X Y` / `--no-trigger` | gatilho no modo `--loop` |
+| `package` (positional) | target app package |
+| `--demo` | Call Me shortcut: `MainActivity.getPin` via Java + `--secret` |
+| `--java C M` / `--native L S` / `--jni F` / `--rn M` | targets (repeatable) |
+| `-l, --from-lib LIB` | `jni_fn`: only emit when the **stack passes through LIB** (cuts framework noise) |
+| `--sig "(...)..."` | JNI signature → `argc` and per-parameter types (native_export) |
+| `--decode-ret jstring` | decode the native return value as text |
+| `--secret` | highlight strings (return **or** `char*`/`jstring` arg); marked with `>>>` in the stream |
+| `--depth N` | backtrace frames per hit (default **2**; `0` = none; large = full) |
+| `-o, --output` | `concise` (default) · `json` · `trace` (`--loop` mode) |
+| `--loop` | use the generate→run→repair loop instead of streaming |
+| `--manual` / `--tap X Y` / `--no-trigger` | trigger in `--loop` mode |
 | `--serial S` | `adb/frida -s <serial>` |
 
 ---
 
-## Saídas e esquema de evento
+## Output and event schema
 
-- **concise** (default, modo `--loop`): resumo (sucesso, hits, destaques).
-- **json**: eventos crus do trace — consumível por pipeline/agente/LLM. É o diferencial.
-- **trace**: render humano estilo jnitrace (também o formato do streaming ao vivo).
+- **concise** (default, `--loop` mode): summary (success, hits, highlights).
+- **json**: raw trace events — consumable by a pipeline/agent/LLM. This is the differentiator.
+- **trace**: human render, jnitrace-style (also the live streaming format).
 
 ```json
 { "type": "hit", "ts": 24193, "tid": 2304, "kind": "jni_fn",
@@ -128,74 +129,62 @@ futuro); o streaming é o uso interativo do dia a dia.
   "backtrace": [ "libcallme.so!...NewStringUTF+0x28",
                  "libcallme.so!Java_..._getPin+0xe4" ] }
 ```
-Outros tipos: `register_natives` (mapa de registro), `ready`, `error`.
+Other types: `register_natives` (registration map), `ready`, `error`.
 
 ---
 
-## Arquitetura
+## Architecture
 
 ```
 CLI ─► Objective(targets, highlight)
         │
         ▼
-   Generator (Protocol)          TemplateGenerator: repassa os alvos
-        │                        (LocalLLMGenerator depois: descobre alvos)
+   Generator (Protocol)          TemplateGenerator: passes the targets through
+        │                        (LocalLLMGenerator later: discovers targets)
         ▼
-     HookSpec ──► Runner ──► agente Frida (agent/index.js -> compilado)
+     HookSpec ──► Runner ──► Frida agent (agent/index.js -> compiled)
         │          │            ├─ java_method      (Java.use, via bridge)
-        │          │            ├─ native_export    (Interceptor em lib!symbol)
+        │          │            ├─ native_export    (Interceptor on lib!symbol)
         │          │            ├─ register_natives (hook RegisterNatives + auto-hook)
-        │          │            └─ jni_fn           (slot da tabela do JNIEnv)
+        │          │            └─ jni_fn           (JNIEnv table slot)
         │          │
         │          ├─ run()        buffered  ─► Classifier/Repair ─► loop
-        │          └─ run_stream() ao vivo   ─► render_event por hit
+        │          └─ run_stream() live      ─► render_event per hit
         ▼
      Renderers: concise · json · trace · render_event
 ```
 
-O agente pega o `JNIEnv` via `frida-java-bridge` (`Java.vm.getEnv()`), dentro de
-`Java.perform` — o bridge anexa a thread do Frida à VM com segurança. Por isso
-ele é compilado com `frida-compile` (que empacota o bridge) em vez de injetado
-como string crua.
+The agent acquires the `JNIEnv` via `frida-java-bridge` (`Java.vm.getEnv()`),
+inside `Java.perform` — the bridge attaches Frida's thread to the VM safely.
+That is why it is compiled with `frida-compile` (which bundles the bridge)
+rather than injected as a raw string.
 
-Arquivos:
-- `agent/index.js` — **fonte** do agente Frida (bridge); compilada por `npm run build`.
-- `jnitracer/agent.js` — agente compilado (gerado; **git-ignored**).
-- `package.json` — scripts de build (`frida-compile`) e dep `frida-java-bridge`.
-- `jnitracer/spec.py` — tipos: `Objective`, `HookTarget`, `HookSpec`, `RunResult`, `Outcome`.
+Files:
+- `agent/index.js` — the Frida agent **source** (bridge); compiled by `npm run build`.
+- `jnitracer/agent.js` — compiled agent (generated; **git-ignored**).
+- `package.json` — build scripts (`frida-compile`) and the `frida-java-bridge` dep.
+- `jnitracer/spec.py` — types: `Objective`, `HookTarget`, `HookSpec`, `RunResult`, `Outcome`.
 - `jnitracer/generator.py` — `Generator` (Protocol) + `TemplateGenerator`.
 - `jnitracer/runner.py` — `Runner` (`run` / `run_stream`) + triggers.
-- `jnitracer/classifier.py` — `Classifier` + `Repair` (taxonomia FridaForge).
+- `jnitracer/classifier.py` — `Classifier` + `Repair` (FridaForge taxonomy).
 - `jnitracer/loop.py` — `RepairLoop`.
 - `jnitracer/renderers.py` — `render_event` + concise/json/trace.
 - `jnitracer/cli.py` — entrypoint.
 
-Sucesso = **trace capturado sem crash**; o valor destacado (segredo) é um extra opcional.
+Success = **a trace captured without a crash**; the highlighted value (the
+secret) is an optional extra.
 
 ---
 
-## Limitações honestas
+## Honest limitations
 
-- **Params `float`/`double`** vão em registradores FP (v0–v7), não em `args[]` —
-  saem marcados `(fp nao lido)`. O mapeamento por assinatura assume que não há FP
-  args deslocando os registradores GP (vale para String/int/long).
-- **`jni_fn` é firehose sem `-l`**: `NewStringUTF` dispara para toda string do
-  processo. Use sempre `-l LIB` (o default o exige).
-- **`RN_INDEX = 215`** é o índice padrão de `RegisterNatives`; com CheckJNI ativo
-  a tabela pode diferir.
-- **Retorno nativo não-decodificado** aparece como ponteiro; use `--decode-ret jstring`.
-- O **loop de reparo** existe mas ainda não foi exercitado de verdade (alvos são
-  explícitos e certos) — ganha sentido com a sonda de reflexão / LLM.
-
----
-
-## Roadmap (Fase 1+)
-
-- **Sonda de reflexão** — o `Generator` descobre alvos (métodos nativos, mapa de
-  RegisterNatives) em runtime, sem dica; é o que faz o loop de reparo trabalhar.
-- **`LocalLLMGenerator`** — hooks gerados/reparados por LLM local (sucessor da
-  FridaForge). Interface já pronta; entra sem tocar no loop.
-- **Mais tipos decodificados** (jstring args, jclass → nome), mais entradas em
-  `JNI_FUNCS`, leitura de FP args.
-- **Baseline full-table** (`jnitrace-ex`) só para comparação no paper (327 → 4).
-- **Wrapper MCP** para uso agêntico.
+- **`float`/`double` params** go in FP registers (v0–v7), not in `args[]` — they
+  come out marked `(fp nao lido)`. The signature-based mapping assumes no FP args
+  shift the GP registers (holds for String/int/long).
+- **`jni_fn` is a firehose without `-l`**: `NewStringUTF` fires for every string
+  in the process. Always use `-l LIB` (the default requires it).
+- **`RN_INDEX = 215`** is the standard `RegisterNatives` index; with CheckJNI
+  enabled the table may differ.
+- **Non-decoded native returns** show up as a pointer; use `--decode-ret jstring`.
+- The **repair loop** exists but hasn't really been exercised yet (targets are
+  explicit and correct) — it earns its keep with the reflection probe / LLM.
