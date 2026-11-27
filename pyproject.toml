@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jnitracer"
+version = "0.1.0"
+description = "Tracer nativo + JNI dirigido por objetivo, targeted e auto-reparavel."
+requires-python = ">=3.9"
+dependencies = ["frida>=16"]
+
+[project.scripts]
+# instala o comando `jnitracer` (em vez de `python3 -m jnitracer.cli`)
+jnitracer = "jnitracer.cli:main"
+
+[tool.setuptools]
+packages = ["jnitracer"]

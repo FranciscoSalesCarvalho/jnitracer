@@ -1,0 +1,5 @@
+# Fase 0: hook minimo via bindings python do frida. Resto e stdlib.
+frida>=16
+# (opcional, so para comparar como BASELINE full-table no paper — nao e usado
+#  pelo loop, e crasha alvos pesados como o Call Me no Android 14:)
+# jnitrace-ex>=1.0.1

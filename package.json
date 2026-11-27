@@ -1,0 +1,15 @@
+{
+  "name": "jnitracer-agent",
+  "private": true,
+  "description": "Agente Frida do jnitracer (bundle do frida-java-bridge via frida-compile)",
+  "scripts": {
+    "build": "frida-compile agent/index.js -o jnitracer/agent.js",
+    "watch": "frida-compile agent/index.js -o jnitracer/agent.js -w"
+  },
+  "dependencies": {
+    "frida-java-bridge": "*"
+  },
+  "devDependencies": {
+    "frida-compile": "*"
+  }
+}
