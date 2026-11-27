@@ -69,6 +69,13 @@ def _build_targets(args) -> list:
     return targets
 
 
+def _print_discovered(ctx) -> None:
+    n = len(ctx.native_methods)
+    print(f"— sonda: {n} metodo(s) native descoberto(s) —")
+    for clazz, method, sig in ctx.native_methods:
+        print(f"  {clazz}.{method}  {sig or ''}")
+
+
 def main() -> int:
     p = argparse.ArgumentParser(prog="jnitracer",
                                 description="tracer nativo+JNI dirigido por objetivo")
@@ -92,6 +99,12 @@ def main() -> int:
                    help="destacar retornos string nao-vazios (descoberta de segredo)")
     p.add_argument("--demo", action="store_true",
                    help="exemplo Call Me: hook MainActivity.getPin (Java) + --secret")
+    p.add_argument("--auto", action="store_true",
+                   help="sonda de reflexao: descobre metodos native do app e traca (sem dica manual)")
+    p.add_argument("--probe-only", action="store_true",
+                   help="so descobre e lista os metodos native (nao traca)")
+    p.add_argument("--probe-pkg", action="append", metavar="PREFIX",
+                   help="prefixo de pacote p/ a sonda (repetivel; default = o pacote do app)")
     p.add_argument("-o", "--output", choices=list(RENDERERS), default="concise")
     p.add_argument("--depth", type=int, default=2, metavar="N",
                    help="frames de backtrace por hit (default 2; 0 = nenhum; grande = completo)")
@@ -108,12 +121,43 @@ def main() -> int:
 
     description = "trace de funcoes Java/nativas/JNI"
     highlight = _nonempty_return if args.secret else None
+    context = Context()
+
+    # --- modo PROBE-ONLY: descobre metodos native e sai ---
+    if args.probe_only:
+        if not args.package:
+            p.error("--probe-only exige o pacote")
+        probe_rn = Runner(trigger=NullTrigger(), serial=args.serial, bt_depth=args.depth)
+        ctx, perr = probe_rn.probe(Objective("probe", args.package),
+                                   packages=(args.probe_pkg or [args.package]))
+        if perr:
+            print(f"[erro] sonda: {perr}")
+            return 1
+        _print_discovered(ctx)
+        return 0
 
     if args.demo:
         package = args.package or "com.eightksec.callme"
         targets = [HookTarget.java("com.eightksec.callme.MainActivity", "getPin")]
         highlight = _nonempty_return
         description = "exemplo Call Me: MainActivity.getPin (Java)"
+    elif args.auto:
+        package = args.package
+        if not package:
+            p.error("--auto exige o pacote")
+        highlight = highlight or _nonempty_return
+        description = f"auto: metodos native de {package}"
+        probe_rn = Runner(trigger=NullTrigger(), serial=args.serial, bt_depth=args.depth)
+        context, perr = probe_rn.probe(Objective(description, package),
+                                       packages=(args.probe_pkg or [package]))
+        if perr:
+            print(f"[erro] sonda: {perr}")
+            return 1
+        _print_discovered(context)
+        if not context.native_methods:
+            print("nada a tracar (nenhum metodo native descoberto).")
+            return 1
+        targets = []  # o Generator monta a partir do context
     else:
         package = args.package
         targets = _build_targets(args)
@@ -121,8 +165,8 @@ def main() -> int:
             # Sem alvo explicito: default estilo jnitrace -> traca a API JNI
             # curada. Exige -l para nao virar firehose global.
             if not args.from_lib:
-                p.error("sem alvos: use -l LIB para tracar a API JNI dessa lib, "
-                        "ou especifique --java / --native / --jni / --rn")
+                p.error("sem alvos: use --auto para descobrir, -l LIB para a API "
+                        "JNI da lib, ou --java / --native / --jni / --rn")
             targets = [HookTarget.jni(fn) for fn in DEFAULT_JNI_FUNCS]
             description = f"trace da API JNI em {args.from_lib}"
 
@@ -145,7 +189,7 @@ def main() -> int:
 
     # --- modo STREAMING (default): ao vivo, sem Enter, ate Ctrl-C ---
     if not args.loop:
-        spec = TemplateGenerator().generate(objective, Context(), [])
+        spec = TemplateGenerator().generate(objective, context, [])
         print(f"Tracing {objective.package} — {len(spec.targets)} alvo(s). Ctrl-C para sair.\n",
               flush=True)
         counts = {"hits": 0, "regs": 0}
@@ -189,7 +233,7 @@ def main() -> int:
 
     runner = Runner(trigger=trigger, serial=args.serial, bt_depth=args.depth)
     loop = RepairLoop(TemplateGenerator(), runner, max_iters=args.max_iters)
-    result = loop.run(objective)
+    result = loop.run(objective, context)
 
     print("\n=== RESULTADO ===")
     print(RENDERERS[args.output](result))

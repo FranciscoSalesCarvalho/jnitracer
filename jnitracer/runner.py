@@ -15,7 +15,7 @@ import os
 import time
 from typing import Callable, Optional, Protocol
 
-from .spec import Objective, HookSpec, RunResult
+from .spec import Objective, Context, HookSpec, RunResult
 
 AGENT_PATH = os.path.join(os.path.dirname(__file__), "agent.js")
 # Fonte TS/JS do agente (compilada para AGENT_PATH via `npm run build`).
@@ -85,16 +85,13 @@ class Runner:
         self._bt_depth = bt_depth
 
     # -- preparacao comum aos dois modos --------------------------------------
-    def _setup(self, spec: HookSpec):
-        """Retorna (agent_src, targets_dicts, error). error != None aborta."""
-        if not spec.targets:
-            return None, None, "spec sem targets (nada a tracar)"
+    def _load_agent(self):
+        """Retorna (agent_src, error). Checa compilado + staleness + frida."""
         if not os.path.exists(self._agent):
-            return None, None, (
+            return None, (
                 f"agente nao compilado: {self._agent} nao existe. "
                 "Rode: npm install && npm run build"
             )
-        # Aviso de staleness: fonte mais nova que o compilado -> faltou rebuildar.
         try:
             if os.path.exists(AGENT_SRC) and \
                os.path.getmtime(AGENT_SRC) > os.path.getmtime(self._agent):
@@ -105,14 +102,79 @@ class Runner:
         try:
             import frida  # noqa: F401
         except Exception as exc:  # pragma: no cover
-            return None, None, f"frida indisponivel: {exc}"
+            return None, f"frida indisponivel: {exc}"
         with open(self._agent, "r", encoding="utf-8") as fh:
-            agent_src = fh.read()
+            return fh.read(), None
+
+    def _setup(self, spec: HookSpec):
+        """Retorna (agent_src, targets_dicts, error). error != None aborta."""
+        if not spec.targets:
+            return None, None, "spec sem targets (nada a tracar)"
+        agent_src, err = self._load_agent()
+        if err:
+            return None, None, err
         targets = [t.to_dict() for t in spec.targets]
         return agent_src, targets, None
 
     def _device(self, frida):
         return frida.get_device(self._serial) if self._serial else frida.get_usb_device(timeout=10)
+
+    # -- sonda de reflexao (descoberta de alvos) ------------------------------
+    def probe(self, objective: Objective, packages=None,
+              settle_s: float = 2.5, window_s: float = 4.0):
+        """Spawna, roda a sonda de reflexao e retorna (Context, error).
+
+        Descobre metodos native dos pacotes dados (default: o pacote do app)
+        sem dica manual. O Generator transforma o Context em alvos java_method.
+        """
+        agent_src, err = self._load_agent()
+        if err:
+            return Context(), err
+
+        import frida
+        prefixes = list(packages) if packages else [objective.package]
+        discovered: list = []
+        done = {"flag": False}
+
+        def on_message(message, data):
+            if message.get("type") == "send":
+                payload = message.get("payload")
+                if isinstance(payload, dict):
+                    if payload.get("type") == "discovered":
+                        discovered.append(payload)
+                    elif payload.get("type") == "probe_done":
+                        done["flag"] = True
+
+        session = None
+        perr: Optional[str] = None
+        try:
+            device = self._device(frida)
+            pid = device.spawn([objective.package])
+            session = device.attach(pid)
+            script = session.create_script(agent_src)
+            script.on("message", on_message)
+            script.load()
+            device.resume(pid)
+            time.sleep(settle_s)  # deixa as classes do app carregarem
+            script.post({"type": "probe", "packages": prefixes})
+            waited = 0.0
+            while waited < window_s and not done["flag"]:
+                time.sleep(0.1)
+                waited += 0.1
+        except Exception as exc:
+            perr = f"{type(exc).__name__}: {exc}"
+        finally:
+            try:
+                if session is not None:
+                    session.detach()
+            except Exception:
+                pass
+
+        native_methods = tuple(
+            (d.get("clazz"), d.get("method"), d.get("signature"))
+            for d in discovered
+        )
+        return Context(native_methods=native_methods), perr
 
     # -- modo buffered (loop) -------------------------------------------------
     def run(self, objective: Objective, spec: HookSpec) -> RunResult:

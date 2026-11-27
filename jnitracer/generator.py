@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Protocol, Sequence
 
-from .spec import Objective, Context, HookSpec, Attempt
+from .spec import Objective, Context, HookSpec, HookTarget, Attempt
 
 
 class Generator(Protocol):
@@ -23,7 +23,8 @@ class Generator(Protocol):
 
 
 class TemplateGenerator:
-    """Repassa os alvos declarados no objetivo. Sem alvos, spec vazia."""
+    """Alvos explicitos do objetivo; senao, os metodos native que a sonda de
+    reflexao descobriu (context.native_methods) viram hooks java_method."""
 
     def generate(
         self,
@@ -31,4 +32,12 @@ class TemplateGenerator:
         context: Context,
         history: Sequence[Attempt],
     ) -> HookSpec:
-        return HookSpec(targets=tuple(objective.targets))
+        if objective.targets:
+            return HookSpec(targets=tuple(objective.targets))
+        if context and context.native_methods:
+            targets = tuple(
+                HookTarget.java(clazz, method)
+                for (clazz, method, *_rest) in context.native_methods
+            )
+            return HookSpec(targets=targets)
+        return HookSpec(targets=())

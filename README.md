@@ -64,6 +64,24 @@ jnitracer com.eightksec.callme --jni NewStringUTF -l libcallme.so --secret
 
 ---
 
+## Reflection probe (Phase 1) — automatic discovery
+
+No hand-fed target: the probe enumerates the app's loaded classes, finds the
+`native` methods by reflection and turns each one into a `java_method` hook.
+
+```bash
+jnitracer com.eightksec.callme --probe-only   # just list the native methods found
+jnitracer com.eightksec.callme --auto         # discover + trace live
+jnitracer com.eightksec.callme --auto --probe-pkg com.eightksec --probe-pkg okhttp3
+```
+
+On Call Me, `--auto` finds `MainActivity.getPin` on its own and, when you tap the
+button, leaks the PIN — zero manual hints. Discovery fills the `Context`
+(`native_methods`), which the `Generator` consumes; in `--loop` mode this gives
+the generate→run→repair loop real candidates to work with.
+
+---
+
 ## Execution modes
 
 | Mode | When | How |
@@ -101,6 +119,9 @@ Known `jni_fn`: `NewStringUTF`, `GetStringUTFChars`, `FindClass`, `GetMethodID`,
 |---|---|
 | `package` (positional) | target app package |
 | `--demo` | Call Me shortcut: `MainActivity.getPin` via Java + `--secret` |
+| `--auto` | reflection probe: discover the app's `native` methods and trace them (no hints) |
+| `--probe-only` | only discover and list the `native` methods (no trace) |
+| `--probe-pkg PREFIX` | package prefix for the probe (repeatable; default = the app package) |
 | `--java C M` / `--native L S` / `--jni F` / `--rn M` | targets (repeatable) |
 | `-l, --from-lib LIB` | `jni_fn`: only emit when the **stack passes through LIB** (cuts framework noise) |
 | `--sig "(...)..."` | JNI signature → `argc` and per-parameter types (native_export) |

@@ -90,9 +90,9 @@ class Objective:
 
 @dataclass
 class Context:
-    """Superficie refletida em runtime (fase futura preenche)."""
-    loaded_classes: tuple[str, ...] = ()
-    native_methods: tuple[str, ...] = ()
+    """Superficie refletida em runtime (preenchida pela sonda de reflexao)."""
+    loaded_classes: tuple = ()
+    native_methods: tuple = ()  # tuplas (clazz, method, signature) descobertas
 
 
 class FailureCategory(str, Enum):

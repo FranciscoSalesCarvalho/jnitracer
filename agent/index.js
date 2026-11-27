@@ -327,3 +327,67 @@ recv('install', function (msg) {
   if (typeof msg.depth === 'number' && msg.depth >= 0) BT_DEPTH = msg.depth;
   installHooks(msg.targets || []);
 });
+
+// ----- Fase 1: sonda de reflexao -------------------------------------------
+// Descobre metodos native do(s) pacote(s) do app em runtime, sem dica manual:
+// enumera classes carregadas, filtra por prefixo e reporta os metodos native
+// (via reflexao Java). O driver transforma cada um em alvo java_method.
+
+function jniType(cls) {
+  var n = '' + cls.getName();
+  var prim = { boolean: 'Z', byte: 'B', char: 'C', short: 'S',
+               int: 'I', long: 'J', float: 'F', double: 'D', void: 'V' };
+  if (prim[n]) return prim[n];
+  if (n.charAt(0) === '[') return n.replace(/\./g, '/');   // arrays: [I, [Ljava.lang.String;
+  return 'L' + n.replace(/\./g, '/') + ';';
+}
+
+function buildSig(method) {
+  try {
+    var params = method.getParameterTypes();
+    var parts = '';
+    for (var i = 0; i < params.length; i++) parts += jniType(params[i]);
+    return '(' + parts + ')' + jniType(method.getReturnType());
+  } catch (e) { return null; }
+}
+
+function runProbe(packages) {
+  var prefixes = packages || [];
+  function matches(n) {
+    for (var i = 0; i < prefixes.length; i++) {
+      if (n.indexOf(prefixes[i]) === 0) return true;
+    }
+    return false;
+  }
+  whenJavaReady(function () {
+    Java.perform(function () {
+      var Modifier = Java.use('java.lang.reflect.Modifier');
+      var names = [];
+      Java.enumerateLoadedClasses({
+        onMatch: function (n) { if (matches(n)) names.push(n); },
+        onComplete: function () {
+          var found = 0;
+          names.forEach(function (name) {
+            try {
+              var klass = Java.use(name);
+              var methods = klass.class.getDeclaredMethods();
+              for (var i = 0; i < methods.length; i++) {
+                var m = methods[i];
+                if (Modifier.isNative(m.getModifiers())) {
+                  send({ type: 'discovered', clazz: name,
+                         method: '' + m.getName(), signature: buildSig(m) });
+                  found++;
+                }
+              }
+            } catch (e) { /* classe nao inspecionavel */ }
+          });
+          send({ type: 'probe_done', classes: names.length, natives: found });
+        }
+      });
+    });
+  });
+}
+
+recv('probe', function (msg) {
+  runProbe(msg.packages || []);
+});
